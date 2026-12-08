@@ -1,4 +1,4 @@
-# ForwardClash
+# minilink
 
 [![build](https://github.com/park-bit/ForwardClash/actions/workflows/build.yml/badge.svg)](https://github.com/park-bit/ForwardClash/actions/workflows/build.yml)
 
