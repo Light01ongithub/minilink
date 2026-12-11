@@ -40,10 +40,9 @@ pub struct App {
 
 impl App {
     pub fn remember_phone_ip(&self, ip: &str) {
-        if ip.is_empty() || ip == "127.0.0.1" || ip == "::1" {
+        if is_local_ip(ip) {
             return;
         }
-        self.devices.seed_known_ip(Some(ip));
         let mut guard = lock(&self.phone_ip);
         if guard.as_deref() == Some(ip) {
             return;
@@ -54,6 +53,19 @@ impl App {
 
     pub fn last_phone_ip(&self) -> Option<String> {
         lock(&self.phone_ip).clone()
+    }
+
+    pub fn clear_phone_ip_if(&self, ip: Option<&str>) {
+        let mut guard = lock(&self.phone_ip);
+        let should_clear = match (ip, guard.as_deref()) {
+            (None, _) => true,
+            (Some(target), Some(cur)) => target == cur,
+            (Some(_), None) => false,
+        };
+        if should_clear {
+            *guard = None;
+            let _ = std::fs::remove_file(self.data_dir.join("phone_ip"));
+        }
     }
 }
 
@@ -234,11 +246,21 @@ fn handle(app: &App, mut req: Request) {
                 .iter()
                 .find(|h| h.field.equiv("X-Device-Name"))
                 .map(|h| h.value.as_str().to_string());
+            let dev_id = req
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("X-Device-Id"))
+                .map(|h| h.value.as_str().to_string());
             if let Some(addr) = req.remote_addr() {
                 let ip = addr.ip().to_string();
-                app.remember_phone_ip(&ip);
-                if let Some(name) = dev_name.as_deref() {
-                    app.devices.record_paired_name(&ip, name);
+                if !is_local_ip(&ip) {
+                    app.remember_phone_ip(&ip);
+                    if dev_name.is_some() || dev_id.is_some() {
+                        app.devices
+                            .record_paired_name(&ip, dev_id.as_deref(), dev_name.as_deref());
+                    } else {
+                        app.devices.seed_known_ip(Some(&ip));
+                    }
                 }
             }
             match (req.method().clone(), path) {
@@ -252,6 +274,10 @@ fn handle(app: &App, mut req: Request) {
                 (Method::Get, "/api/processes") => processes(app),
                 (Method::Get, "/api/devices") => devices::list_json(app),
                 (Method::Post, "/api/devices/connect") => devices::connect_http(app, &mut req),
+                (Method::Post, "/api/devices/disconnect") => {
+                    devices::disconnect_http(app, &mut req)
+                }
+                (Method::Post, "/api/devices/remove") => devices::remove_http(app, &mut req),
                 (Method::Post, "/api/mirror") => mirror::start(app, &mut req),
                 _ => fail(404, "not found"),
             }
@@ -307,13 +333,32 @@ fn load_token() -> std::io::Result<(String, PathBuf, PathBuf)> {
 }
 
 /// LAN address of this machine. A UDP "connect" sends no packets.
-fn lan_ip() -> Option<String> {
+pub fn lan_ip() -> Option<String> {
     let s = UdpSocket::bind("0.0.0.0:0").ok()?;
     s.connect("192.168.255.254:9")
         .or_else(|_| s.connect("10.255.255.254:9"))
         .or_else(|_| s.connect("1.1.1.1:9"))
         .ok()?;
-    Some(s.local_addr().ok()?.ip().to_string())
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_loopback()).then(|| ip.to_string())
+}
+
+/// Local interface IP used to reach a given peer IP (router Wi-Fi or phone hotspot).
+pub fn lan_ip_for(peer_ip: &str) -> Option<String> {
+    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect((peer_ip, 9)).ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_loopback()).then(|| ip.to_string())
+}
+
+/// Returns true when an IP belongs to a network interface on this machine.
+pub fn is_local_ip(ip: &str) -> bool {
+    ip.is_empty()
+        || ip == "127.0.0.1"
+        || ip == "::1"
+        || ip
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|addr| UdpSocket::bind((addr, 0)).is_ok())
 }
 
 fn print_qr(url: &str) {
@@ -399,7 +444,7 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let saved_ip = std::fs::read_to_string(data_dir.join("phone_ip"))
         .ok()
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty() && !is_local_ip(s));
     let mut system = sysinfo::System::new();
     system.refresh_cpu_usage();
     system.refresh_memory();

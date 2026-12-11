@@ -1,4 +1,9 @@
 /target/
 /dist/
 /.ci/
+/demos/*
+!/demos/reddit-01-vs-phonelink.jpg
+!/demos/reddit-02-connect-hotspot.jpg
+!/demos/reddit-03-clipboard-files.jpg
+!/demos/reddit-04-mirror-installer.jpg
 *.part

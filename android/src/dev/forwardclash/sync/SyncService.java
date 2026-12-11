@@ -229,6 +229,12 @@ public class SyncService extends Service {
                 ok = false;
                 hadError = true;
                 Log.w(TAG, "sync failed: " + e.getMessage());
+                Api.PcEndpoint found = Api.discoverPc(cfg, 2);
+                if (found != null && (!found.host.equals(cfg.host()) || found.port != cfg.port())) {
+                    cfg.setEndpoint(found.host, found.port);
+                    Log.w(TAG, "rediscovered PC at " + cfg.base());
+                    continue;
+                }
                 publish("PC unreachable - retrying", false);
             }
             sleep(ok ? 2000 : 6000);
@@ -301,13 +307,22 @@ public class SyncService extends Service {
         ClipState.lastPushedImageKey = "";
         ClipState.lastAppliedImageUri = uri.toString();
         ClipState.lastSelfWriteAt = SystemClock.elapsedRealtime();
-        try {
-            clipboard.setPrimaryClip(ClipData.newUri(getContentResolver(), "ForwardClash", uri));
-        } catch (Exception e) {
-            Log.w(TAG, "clipboard image write blocked", e);
-        }
+        main.post(() -> {
+            try {
+                clipboard.setPrimaryClip(ClipData.newUri(getContentResolver(), "ForwardClash", uri));
+            } catch (Exception e) {
+                Log.w(TAG, "clipboard image write blocked", e);
+            }
+        });
         transferred++;
         publish("Picture from the PC saved to Pictures/ForwardClash", true);
+    }
+
+    static void clearLastImage() {
+        SyncService service = instance;
+        if (service != null) {
+            service.lastImageId = "";
+        }
     }
 
     private void sendCurrentClipboard() {
